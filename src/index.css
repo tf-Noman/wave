@@ -101,6 +101,23 @@ nav .on:after {
 .list {
   margin-left: 2.3vw;
 }
+.apikey-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  margin-left: 14px;
+  border-radius: 99px;
+  background: #ffffff10;
+  border: 1px solid #ffffff28;
+  color: #dedede;
+  flex-shrink: 0;
+}
+.apikey-btn:hover {
+  border-color: var(--mint);
+  color: var(--mint);
+}
 .hamburger {
   display: none;
 }
@@ -459,6 +476,124 @@ select {
   margin: 18px auto;
   color: var(--mint);
 }
+.poster-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #6b7280;
+  background: linear-gradient(135deg, #1b1f26, #101216);
+}
+.api-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 24px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: #141920;
+  border: 1px solid #31e9c133;
+  font-size: 14px;
+  color: #d6dae0;
+}
+.api-banner.error {
+  border-color: #ef444466;
+  color: #fecaca;
+}
+.api-banner span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.api-banner button {
+  color: #061612;
+  background: var(--mint);
+  font-weight: 800;
+  font-size: 13px;
+  padding: 8px 16px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.api-banner button:hover {
+  background: #89ffe5;
+}
+.loadmore {
+  display: flex;
+  justify-content: center;
+  margin-top: 40px;
+}
+.loadmore button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 28px;
+  border-radius: 99px;
+  font-size: 15px;
+  font-weight: 700;
+  background: #191e25;
+  border: 1px solid #31e9c166;
+  color: var(--mint);
+}
+.loadmore button:hover:not(:disabled) {
+  background: #1f2e2c;
+  transform: translateY(-1px);
+}
+.loadmore button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.key-dialog {
+  padding: 32px;
+  max-width: 520px;
+}
+.key-dialog p {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #c6cbd3;
+  margin: 14px 0 22px;
+}
+.key-dialog a {
+  color: var(--mint);
+  text-decoration: underline;
+}
+.key-dialog input {
+  width: 100%;
+  height: 46px;
+  padding: 0 16px;
+  border-radius: 10px;
+  background: #0d0f13;
+  border: 1px solid #ffffff2b;
+  color: white;
+  font-size: 14px;
+  margin-bottom: 18px;
+}
+.key-dialog input:focus {
+  border-color: var(--mint);
+  outline: 0;
+}
+.key-clear {
+  height: 52px;
+  padding: 0 22px;
+  border-radius: 99px;
+  border: 1px solid #ffffff30;
+  color: #d6dae0;
+  font-weight: 650;
+  font-size: 14px;
+}
+.key-clear:hover {
+  border-color: #ef4444;
+  color: #fca5a5;
+}
 .overlay {
   position: fixed;
   inset: 0;
@@ -618,6 +753,11 @@ select {
   .list,
   .hamburger {
     margin-left: 16px;
+  }
+  .apikey-btn {
+    width: 34px;
+    height: 34px;
+    margin-left: 12px;
   }
   .search {
     height: 37px;

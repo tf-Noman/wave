@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Film as FilmIcon,
   Flame,
   Info,
+  KeyRound,
+  LoaderCircle,
   Menu,
   Play,
   Plus,
@@ -15,49 +18,68 @@ import {
   X,
 } from "lucide-react";
 import library from "./catalog.json";
+import {
+  discoverTmdb,
+  fetchTmdbDetails,
+  fetchTmdbHome,
+  getTmdbKey,
+  hasEnvTmdbKey,
+  parseDirectId,
+  saveTmdbKey,
+  searchTmdb,
+  searchTvmaze,
+  TMDB_GENRES,
+  type Film,
+} from "./tmdb";
 
-type Film = {
-  id: string;
-  title: string;
-  year: string;
-  rating: number;
-  runtime: number | null;
-  poster: string;
-  backdrop: string | null;
-  overview: string;
-  genres: number[];
-};
-const db: Record<string, Film> = library.entries;
+const baseEntries: Record<string, Film> = library.entries;
 const genres: Record<number, string> = {
-  14: "Fantasy",
-  27: "Horror",
-  37: "Western",
-  99: "Documentary",
-  10402: "Music",
-  10749: "Romance",
-  10762: "Kids",
-  10763: "News",
-  10764: "Reality",
-  10766: "Soap",
-  10767: "Talk",
-  10768: "War & Politics",
+  ...TMDB_GENRES,
   ...library.genres,
   878: "Sci-Fi",
 };
-const [trending, movies, shows, anime, topMovies, topShows] = library.groups;
-const slides = library.features.filter((id) => db[id]),
+const [
+  baseTrending,
+  baseMovies,
+  baseShows,
+  baseAnime,
+  baseTopMovies,
+  baseTopShows,
+] = library.groups;
+const slides = library.features.filter((id) => baseEntries[id]),
   pages = ["Home", "Movies", "TV Shows", "Anime", "My List"];
-const all = Object.keys(db),
-  tv = (id: string) => id.startsWith("tv/");
-const unique = (ids: string[]) => [...new Set(ids)].filter((id) => db[id]);
+const tv = (id: string) => id.startsWith("tv/");
 const origin = "https://bingeapi.st";
+
+function storedIds(key: string): string[] {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(data)
+      ? data.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function storedFilms(): Record<string, Film> {
+  try {
+    const data = JSON.parse(localStorage.getItem("waves-saved-films") || "{}");
+    return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
 function Meta({ film: f }: { film: Film }) {
   return (
     <div className="meta flex items-center flex-wrap">
-      <span className="flex items-center gap-1.5">
-        <Star size={16} fill="#ffce48" stroke="#ffce48" />
-        {f.rating.toFixed(1)}
-      </span>
+      {f.rating > 0 && (
+        <span className="flex items-center gap-1.5">
+          <Star size={16} fill="#ffce48" stroke="#ffce48" />
+          {f.rating.toFixed(1)}
+        </span>
+      )}
       {f.year && <span>{f.year}</span>}
       {f.runtime ? (
         <span>
@@ -79,41 +101,65 @@ function Meta({ film: f }: { film: Film }) {
     </div>
   );
 }
-function Poster({ id, open }: { id: string; open: (id: string) => void }) {
+
+function Poster({
+  id,
+  db,
+  open,
+}: {
+  id: string;
+  db: Record<string, Film>;
+  open: (id: string) => void;
+}) {
   const f = db[id];
+  if (!f) return null;
   return (
     <button className="poster text-left min-w-0" onClick={() => open(id)}>
       <div className="cover">
-        <img src={f.poster} loading="lazy" alt="" />
-        <span>
-          <Star size={12} fill="#ffce48" stroke="#ffce48" />
-          {f.rating.toFixed(1)}
-        </span>
+        {f.poster ? (
+          <img src={f.poster} loading="lazy" alt="" />
+        ) : (
+          <div className="poster-fallback">
+            <FilmIcon size={34} />
+          </div>
+        )}
+        {f.rating > 0 && (
+          <span>
+            <Star size={12} fill="#ffce48" stroke="#ffce48" />
+            {f.rating.toFixed(1)}
+          </span>
+        )}
         <i>
           <Play fill="currentColor" />
         </i>
       </div>
       <strong className="truncate block">{f.title}</strong>
       <small>
-        {f.year}　·　{tv(id) ? "TV Show" : "Movie"}
+        {f.year ? `${f.year}　·　` : ""}
+        {tv(id) ? "TV Show" : "Movie"}
       </small>
     </button>
   );
 }
+
 function Shelf({
   title,
   ids,
+  db,
   open,
   filter = false,
 }: {
   title: string;
   ids: string[];
+  db: Record<string, Film>;
   open: (id: string) => void;
   filter?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null),
     [type, setType] = useState(0);
-  const list = unique(ids).filter((id) => !type || tv(id) === (type === 2));
+  const list = [...new Set(ids)]
+    .filter((id) => db[id])
+    .filter((id) => !type || tv(id) === (type === 2));
   function scroll(d: number) {
     const el = ref.current;
     if (!el) return;
@@ -144,7 +190,7 @@ function Shelf({
                 className={type === i ? "active" : ""}
                 onClick={() => {
                   setType(i);
-                  ref.current!.scrollLeft = 0;
+                  if (ref.current) ref.current.scrollLeft = 0;
                 }}
               >
                 {name}
@@ -171,48 +217,100 @@ function Shelf({
       </div>
       <div className="rail" ref={ref}>
         {list.map((id) => (
-          <Poster key={id} id={id} open={open} />
+          <Poster key={id} id={id} db={db} open={open} />
         ))}
       </div>
     </section>
   );
 }
-function stored(key: string): string[] {
-  try {
-    const data = JSON.parse(localStorage.getItem(key) || "[]");
-    return Array.isArray(data)
-      ? data.filter((id): id is string => typeof id === "string" && Boolean(db[id]))
-      : [];
-  } catch {
-    return [];
-  }
-}
+
 export default function App() {
+  const [db, setDb] = useState<Record<string, Film>>(() => ({
+    ...storedFilms(),
+    ...baseEntries,
+  }));
+  const [homeGroups, setHomeGroups] = useState({
+    trending: baseTrending,
+    movies: baseMovies,
+    shows: baseShows,
+    anime: baseAnime,
+    topMovies: baseTopMovies,
+    topShows: baseTopShows,
+  });
   const [page, setPage] = useState("Home"),
     [query, setQuery] = useState(""),
     [index, setIndex] = useState(0),
     [selected, select] = useState(""),
     [playing, play] = useState(false),
     [menu, setMenu] = useState(false),
-    [saved, save] = useState(() => stored("waves-list")),
-    [recent, remember] = useState(() => stored("waves-recent")),
+    [saved, save] = useState(() => storedIds("waves-list")),
+    [recent, remember] = useState(() => storedIds("waves-recent")),
     [error, setError] = useState(false),
     [sort, setSort] = useState("Popular"),
     [genre, setGenre] = useState("");
+
+  // TMDB API key modal & status
+  const [tmdbKey, setTmdbKey] = useState(() => getTmdbKey()),
+    [keyModal, setKeyModal] = useState(false),
+    [keyDraft, setKeyDraft] = useState("");
+
+  // Live search state
+  const [remoteSearchIds, setRemoteSearchIds] = useState<string[]>([]),
+    [searchPage, setSearchPage] = useState(1),
+    [searchTotalPages, setSearchTotalPages] = useState(1),
+    [searchLoading, setSearchLoading] = useState(false),
+    [searchError, setSearchError] = useState(""),
+    [searchSource, setSearchSource] = useState<"" | "tmdb" | "tvmaze">("");
+
+  // Live discover/browse state
+  const [browseIds, setBrowseIds] = useState<string[]>([]),
+    [browsePage, setBrowsePage] = useState(1),
+    [browseTotalPages, setBrowseTotalPages] = useState(1),
+    [browseLoading, setBrowseLoading] = useState(false),
+    [browseError, setBrowseError] = useState("");
+
   const player = useRef<HTMLIFrameElement>(null),
     searchInput = useRef<HTMLInputElement>(null),
     navRef = useRef<HTMLElement>(null),
     menuBtnRef = useRef<HTMLButtonElement>(null),
-    hero = db[slides[index]],
+    hero = db[slides[index]] || baseEntries[slides[0]],
     current = db[selected];
   const search = query.trim().toLowerCase(),
-    home = page === "Home" && !search;
+    home = page === "Home" && !search,
+    hasKey = Boolean(tmdbKey);
+
+  const mergeFilms = useCallback((items: Film[]) => {
+    if (!items.length) return;
+    setDb((prev) => {
+      const next = { ...prev };
+      for (const f of items) {
+        const existing = next[f.id];
+        next[f.id] = existing
+          ? {
+              ...existing,
+              ...f,
+              runtime: f.runtime ?? existing.runtime,
+              overview: f.overview || existing.overview,
+              backdrop: f.backdrop || existing.backdrop,
+            }
+          : f;
+      }
+      return next;
+    });
+  }, []);
+
+  const unique = useCallback(
+    (ids: string[]) => [...new Set(ids)].filter((id) => db[id]),
+    [db],
+  );
+
   function go(name: string) {
     setPage(name);
     setQuery("");
     setMenu(false);
     setSort("Popular");
     setGenre("");
+    setSearchError("");
     window.scrollTo(0, 0);
   }
   function close() {
@@ -225,27 +323,214 @@ export default function App() {
     select(id);
     play(true);
     setError(false);
-    remember((prev) => unique([id, ...prev]).slice(0, 18));
+    remember((prev) => [...new Set([id, ...prev])].slice(0, 18));
   }
-  useEffect(() => {
-    if (!menu) return;
-    function outside(e: PointerEvent) {
-      const target = e.target as Node;
-      if (
-        !navRef.current?.contains(target) &&
-        !menuBtnRef.current?.contains(target)
-      )
-        setMenu(false);
-    }
-    window.addEventListener("pointerdown", outside);
-    return () => window.removeEventListener("pointerdown", outside);
-  }, [menu]);
+
+  // Persist My List, Recently Watched, and cached dynamic Film entries for them
   useEffect(() => {
     try {
       localStorage.setItem("waves-list", JSON.stringify(saved));
       localStorage.setItem("waves-recent", JSON.stringify(recent));
+      const dynamicCache: Record<string, Film> = {};
+      for (const id of new Set([...saved, ...recent])) {
+        if (db[id] && !baseEntries[id]) dynamicCache[id] = db[id];
+      }
+      localStorage.setItem("waves-saved-films", JSON.stringify(dynamicCache));
     } catch {}
-  }, [saved, recent]);
+  }, [saved, recent, db]);
+
+  // Refresh home shelves from live TMDB API when key is available
+  useEffect(() => {
+    if (!tmdbKey) {
+      setHomeGroups({
+        trending: baseTrending,
+        movies: baseMovies,
+        shows: baseShows,
+        anime: baseAnime,
+        topMovies: baseTopMovies,
+        topShows: baseTopShows,
+      });
+      return;
+    }
+    const ctrl = new AbortController();
+    fetchTmdbHome(ctrl.signal)
+      .then((feeds) => {
+        const allItems = [
+          ...feeds.trending,
+          ...feeds.movies,
+          ...feeds.shows,
+          ...feeds.anime,
+          ...feeds.topMovies,
+          ...feeds.topShows,
+        ];
+        mergeFilms(allItems);
+        setHomeGroups({
+          trending: feeds.trending.map((f) => f.id),
+          movies: feeds.movies.map((f) => f.id),
+          shows: feeds.shows.map((f) => f.id),
+          anime: feeds.anime.map((f) => f.id),
+          topMovies: feeds.topMovies.map((f) => f.id),
+          topShows: feeds.topShows.map((f) => f.id),
+        });
+      })
+      .catch(() => {
+        // Keep static fallback silently on home
+      });
+    return () => ctrl.abort();
+  }, [tmdbKey, mergeFilms]);
+
+  // Live debounced search (TMDB when key set, TVmaze fallback otherwise)
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setRemoteSearchIds([]);
+      setSearchPage(1);
+      setSearchTotalPages(1);
+      setSearchLoading(false);
+      setSearchError("");
+      setSearchSource("");
+      return;
+    }
+    const direct = parseDirectId(q);
+    if (direct) mergeFilms([direct]);
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setSearchLoading(true);
+      setSearchError("");
+      try {
+        if (tmdbKey) {
+          const res = await searchTmdb(q, 1, ctrl.signal);
+          mergeFilms(res.items);
+          setRemoteSearchIds(res.items.map((f) => f.id));
+          setSearchPage(res.page);
+          setSearchTotalPages(res.totalPages);
+          setSearchSource("tmdb");
+        } else {
+          const tvItems = await searchTvmaze(q, ctrl.signal);
+          mergeFilms(tvItems);
+          setRemoteSearchIds(tvItems.map((f) => f.id));
+          setSearchPage(1);
+          setSearchTotalPages(1);
+          setSearchSource(tvItems.length ? "tvmaze" : "");
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        setSearchError(
+          err instanceof Error ? err.message : "Live search failed.",
+        );
+      } finally {
+        if (!ctrl.signal.aborted) setSearchLoading(false);
+      }
+    }, 350);
+
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [query, tmdbKey, mergeFilms]);
+
+  async function loadMoreSearch() {
+    if (!tmdbKey || searchLoading || searchPage >= searchTotalPages) return;
+    setSearchLoading(true);
+    setSearchError("");
+    try {
+      const res = await searchTmdb(query.trim(), searchPage + 1);
+      mergeFilms(res.items);
+      setRemoteSearchIds((prev) => [
+        ...new Set([...prev, ...res.items.map((f) => f.id)]),
+      ]);
+      setSearchPage(res.page);
+      setSearchTotalPages(res.totalPages);
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : "Load more failed.");
+    } finally {
+      setSearchLoading(false);
+    }
+  }
+
+  // Live discover browse for Movies / TV Shows / Anime when TMDB key is set
+  const browseCategory =
+    !search && (page === "Movies" || page === "TV Shows" || page === "Anime")
+      ? page
+      : null;
+
+  useEffect(() => {
+    if (!browseCategory || !tmdbKey) {
+      setBrowseIds([]);
+      setBrowsePage(1);
+      setBrowseTotalPages(1);
+      setBrowseLoading(false);
+      setBrowseError("");
+      return;
+    }
+    const ctrl = new AbortController();
+    setBrowseLoading(true);
+    setBrowseError("");
+    discoverTmdb(browseCategory, { page: 1, genre, sort, signal: ctrl.signal })
+      .then((res) => {
+        mergeFilms(res.items);
+        setBrowseIds(res.items.map((f) => f.id));
+        setBrowsePage(res.page);
+        setBrowseTotalPages(res.totalPages);
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setBrowseError(
+          err instanceof Error ? err.message : "Failed to load catalog.",
+        );
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setBrowseLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [browseCategory, tmdbKey, genre, sort, mergeFilms]);
+
+  async function loadMoreBrowse() {
+    if (
+      !browseCategory ||
+      !tmdbKey ||
+      browseLoading ||
+      browsePage >= browseTotalPages
+    )
+      return;
+    setBrowseLoading(true);
+    setBrowseError("");
+    try {
+      const res = await discoverTmdb(browseCategory, {
+        page: browsePage + 1,
+        genre,
+        sort,
+      });
+      mergeFilms(res.items);
+      setBrowseIds((prev) => [
+        ...new Set([...prev, ...res.items.map((f) => f.id)]),
+      ]);
+      setBrowsePage(res.page);
+      setBrowseTotalPages(res.totalPages);
+    } catch (err) {
+      setBrowseError(err instanceof Error ? err.message : "Load more failed.");
+    } finally {
+      setBrowseLoading(false);
+    }
+  }
+
+  // Enrich selected title with full TMDB details (runtime, overview, genres)
+  useEffect(() => {
+    if (!selected || !tmdbKey || !/^(movie|tv)\/\d+$/.test(selected)) return;
+    const item = db[selected];
+    if (item && (tv(selected) ? Boolean(item.overview) : Boolean(item.runtime)))
+      return;
+    const ctrl = new AbortController();
+    fetchTmdbDetails(selected, ctrl.signal)
+      .then((full) => {
+        if (full) mergeFilms([full]);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [selected, tmdbKey, mergeFilms]);
+
+  // Close mobile nav menu when clicking outside
   useEffect(() => {
     if (!menu) return;
     function outside(e: PointerEvent) {
@@ -259,6 +544,7 @@ export default function App() {
     window.addEventListener("pointerdown", outside);
     return () => window.removeEventListener("pointerdown", outside);
   }, [menu]);
+
   useEffect(() => {
     function message(e: MessageEvent) {
       if (
@@ -274,6 +560,7 @@ export default function App() {
       if (e.key === "Escape") {
         close();
         setMenu(false);
+        setKeyModal(false);
       }
       if (playing && e.code === "Space" && e.target === document.body) {
         e.preventDefault();
@@ -283,7 +570,7 @@ export default function App() {
         );
       }
     }
-    document.body.style.overflow = selected ? "hidden" : "";
+    document.body.style.overflow = selected || keyModal ? "hidden" : "";
     window.addEventListener("message", message);
     window.addEventListener("keydown", key);
     return () => {
@@ -291,7 +578,22 @@ export default function App() {
       window.removeEventListener("keydown", key);
       document.body.style.overflow = "";
     };
-  }, [selected, playing]);
+  }, [selected, playing, keyModal]);
+
+  function openKeyModal() {
+    setMenu(false);
+    setKeyDraft(tmdbKey);
+    setKeyModal(true);
+  }
+
+  function submitKey(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = keyDraft.trim();
+    saveTmdbKey(clean);
+    setTmdbKey(getTmdbKey());
+    setKeyModal(false);
+  }
+
   function add(id: string) {
     const has = saved.includes(id),
       label = has ? "Remove from My List" : "Add to My List";
@@ -310,6 +612,7 @@ export default function App() {
       </button>
     );
   }
+
   function buttons(f: Film, more = false) {
     return (
       <div className="actions flex items-center gap-3">
@@ -330,27 +633,55 @@ export default function App() {
       </div>
     );
   }
+
+  const allIds = useMemo(() => Object.keys(db), [db]);
+  const directMatch = search ? parseDirectId(query) : null;
+  const localMatches = search
+    ? allIds.filter((id) => db[id].title.toLowerCase().includes(search))
+    : [];
+
+  const usingLiveBrowse = Boolean(browseCategory && hasKey && browseIds.length);
   const pool = unique(
     search
-      ? all.filter((id) => db[id].title.toLowerCase().includes(search))
+      ? [
+          ...(directMatch ? [directMatch.id] : []),
+          ...remoteSearchIds,
+          ...localMatches,
+        ]
       : page === "My List"
         ? saved
-        : page === "Anime"
-          ? anime
-          : page === "Movies"
-            ? [...movies, ...all.filter((id) => !tv(id))]
-            : [...shows, ...all.filter(tv)],
+        : usingLiveBrowse
+          ? browseIds
+          : page === "Anime"
+            ? homeGroups.anime
+            : page === "Movies"
+              ? [...homeGroups.movies, ...allIds.filter((id) => !tv(id))]
+              : [...homeGroups.shows, ...allIds.filter(tv)],
   );
-  const options = [...new Set(pool.flatMap((id) => db[id].genres))]
-    .filter((n) => genres[n])
-    .sort((a, b) => genres[a].localeCompare(genres[b]));
+
+  // Use full TMDB genre list when browsing via TMDB API; otherwise options present in pool
+  const options =
+    browseCategory && hasKey
+      ? Object.keys(genres)
+          .map(Number)
+          .filter((n) => (browseCategory === "Anime" ? n !== 16 : true))
+          .sort((a, b) => genres[a].localeCompare(genres[b]))
+      : [...new Set(pool.flatMap((id) => db[id].genres))]
+          .filter((n) => genres[n])
+          .sort((a, b) => genres[a].localeCompare(genres[b]));
+
   const activeGenre = genre && options.includes(+genre) ? genre : "";
-  const results = pool.filter(
-    (id) => !activeGenre || db[id].genres.includes(+activeGenre),
-  );
-  if (sort === "Rating") results.sort((a, b) => db[b].rating - db[a].rating);
-  if (sort === "Newest")
-    results.sort((a, b) => db[b].year.localeCompare(db[a].year));
+  const results = usingLiveBrowse
+    ? pool
+    : pool.filter(
+        (id) => !activeGenre || db[id].genres.includes(+activeGenre),
+      );
+  if (!usingLiveBrowse) {
+    if (sort === "Rating") results.sort((a, b) => db[b].rating - db[a].rating);
+    if (sort === "Newest")
+      results.sort((a, b) => db[b].year.localeCompare(db[a].year));
+  }
+
   return (
     <>
       <header className="flex items-center">
@@ -392,7 +723,7 @@ export default function App() {
           <input
             ref={searchInput}
             value={query}
-            placeholder="Search movies, TV shows..."
+            placeholder="Search any movie, TV show, or TMDB ID..."
             aria-label="Search titles"
             onFocus={() => setMenu(false)}
             onChange={(e) => {
@@ -428,6 +759,18 @@ export default function App() {
         >
           <Bookmark size={20} />
           <span>My List</span>
+        </button>
+        <button
+          className={"apikey-btn " + (hasKey ? "accent" : "")}
+          aria-label="TMDB API Settings"
+          title={
+            hasKey
+              ? "TMDB API connected (click to manage)"
+              : "Connect TMDB API key for all movies & search"
+          }
+          onClick={openKeyModal}
+        >
+          <KeyRound size={18} />
         </button>
         <button
           ref={menuBtnRef}
@@ -478,12 +821,15 @@ export default function App() {
               {slides.map((id, i) => (
                 <button
                   key={id}
-                  aria-label={db[id].title}
+                  aria-label={db[id]?.title || id}
                   aria-pressed={index === i}
                   className={"thumb " + (index === i ? "chosen" : "")}
                   onClick={() => setIndex(i)}
                 >
-                  <img alt="" src={db[id].backdrop || db[id].poster} />
+                  <img
+                    alt=""
+                    src={db[id]?.backdrop || db[id]?.poster || ""}
+                  />
                 </button>
               ))}
               <button
@@ -499,19 +845,46 @@ export default function App() {
             <Shelf
               title="Trending Now"
               filter
-              ids={[...trending, ...library.picks]}
+              ids={[...homeGroups.trending, ...library.picks]}
+              db={db}
               open={select}
             />
             {recent.length > 0 && (
-              <Shelf title="Recently Watched" ids={recent} open={select} />
+              <Shelf
+                title="Recently Watched"
+                ids={recent}
+                db={db}
+                open={select}
+              />
             )}
-            <Shelf title="Fan Favorites" ids={library.picks} open={select} />
-            <Shelf title="Popular Movies" ids={movies} open={select} />
-            <Shelf title="Popular TV Shows" ids={shows} open={select} />
-            <Shelf title="Anime" ids={anime} open={select} />
+            <Shelf
+              title="Fan Favorites"
+              ids={library.picks}
+              db={db}
+              open={select}
+            />
+            <Shelf
+              title="Popular Movies"
+              ids={homeGroups.movies}
+              db={db}
+              open={select}
+            />
+            <Shelf
+              title="Popular TV Shows"
+              ids={homeGroups.shows}
+              db={db}
+              open={select}
+            />
+            <Shelf
+              title="Anime"
+              ids={homeGroups.anime}
+              db={db}
+              open={select}
+            />
             <Shelf
               title="Top Rated"
-              ids={[...topMovies, ...topShows]}
+              ids={[...homeGroups.topMovies, ...homeGroups.topShows]}
+              db={db}
               open={select}
             />
           </main>
@@ -521,8 +894,11 @@ export default function App() {
           <div className="flex items-center flex-wrap gap-3 mb-7">
             <h2 className="mr-auto">
               {search ? `Results for “${query}”` : page}
+              {(searchLoading || browseLoading) && (
+                <LoaderCircle className="spin accent" size={22} />
+              )}
             </h2>
-            {pool.length > 0 && (
+            {(pool.length > 0 || (browseCategory && hasKey)) && (
               <>
                 <select
                   aria-label="Genre"
@@ -548,16 +924,75 @@ export default function App() {
               </>
             )}
           </div>
+
+          {!hasKey && (search || browseCategory) && (
+            <div className="api-banner">
+              <span>
+                <KeyRound size={17} className="accent" />
+                {search
+                  ? searchSource === "tvmaze"
+                    ? "Showing live TV results (TVmaze) + local library. Add a free TMDB API key to search all movies & TV shows."
+                    : "Showing local library results. Add a free TMDB API key to search all movies & TV shows (or enter a TMDB/IMDb ID like movie/27205 or tt1375666)."
+                  : "Showing the built-in catalog. Add a free TMDB API key to browse all movies, TV shows, and anime with pagination."}
+              </span>
+              <button onClick={openKeyModal}>Connect TMDB API</button>
+            </div>
+          )}
+
+          {(searchError || browseError) && (
+            <div className="api-banner error">
+              <span>
+                <CircleAlert size={17} />
+                {search ? searchError : browseError}
+              </span>
+              <button onClick={openKeyModal}>Manage Key</button>
+            </div>
+          )}
+
           <div className="gridlist">
             {results.map((id) => (
-              <Poster key={id} id={id} open={select} />
+              <Poster key={id} id={id} db={db} open={select} />
             ))}
           </div>
-          {!results.length && (
+
+          {search && hasKey && searchPage < searchTotalPages && (
+            <div className="loadmore">
+              <button onClick={loadMoreSearch} disabled={searchLoading}>
+                {searchLoading ? (
+                  <>
+                    <LoaderCircle className="spin" size={18} /> Loading...
+                  </>
+                ) : (
+                  `Load More Results (${searchPage}/${searchTotalPages})`
+                )}
+              </button>
+            </div>
+          )}
+
+          {usingLiveBrowse && browsePage < browseTotalPages && (
+            <div className="loadmore">
+              <button onClick={loadMoreBrowse} disabled={browseLoading}>
+                {browseLoading ? (
+                  <>
+                    <LoaderCircle className="spin" size={18} /> Loading...
+                  </>
+                ) : (
+                  `Load More (${browsePage}/${browseTotalPages})`
+                )}
+              </button>
+            </div>
+          )}
+
+          {!results.length && !searchLoading && !browseLoading && (
             <div className="empty">
               {page === "My List" && !search
                 ? "Your list is empty. Use + to save a title."
-                : "No matching titles in this library."}
+                : search && !hasKey
+                  ? "No matching titles found locally. Connect a free TMDB API key to search all movies & TV shows, or enter an ID like movie/27205 or tt1375666."
+                  : "No matching titles found."}
+              {search && !hasKey && (
+                <button onClick={openKeyModal}>Connect TMDB API</button>
+              )}
               <button onClick={() => go("Home")}>Explore Home</button>
             </div>
           )}
@@ -608,7 +1043,9 @@ export default function App() {
                   style={{
                     backgroundImage: current.backdrop
                       ? `linear-gradient(transparent 50%,#15171b),url(${current.backdrop}),url(${current.poster})`
-                      : `linear-gradient(transparent 50%,#15171b),url(${current.poster})`,
+                      : current.poster
+                        ? `linear-gradient(transparent 50%,#15171b),url(${current.poster})`
+                        : "linear-gradient(transparent 50%,#15171b)",
                   }}
                 />
                 <div className="details">
@@ -619,6 +1056,71 @@ export default function App() {
                 </div>
               </>
             )}
+          </section>
+        </div>
+      )}
+      {keyModal && (
+        <div className="overlay" onClick={() => setKeyModal(false)}>
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="TMDB API Settings"
+            className="dialog key-dialog"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              className="round dismiss"
+              aria-label="Close"
+              onClick={() => setKeyModal(false)}
+            >
+              <X />
+            </button>
+            <h2>
+              <KeyRound className="accent" size={24} />
+              TMDB API Key
+            </h2>
+            <p>
+              Paste your free TMDB v3 API key or v4 Read Access Token from{" "}
+              <a
+                href="https://www.themoviedb.org/settings/api"
+                target="_blank"
+                rel="noreferrer"
+              >
+                themoviedb.org/settings/api
+              </a>{" "}
+              to unlock live search across all movies &amp; TV shows and full
+              paginated browsing. Stored only in your browser.
+              {hasEnvTmdbKey() &&
+                " (A default VITE_TMDB_API_KEY env var is also configured.)"}
+            </p>
+            <form onSubmit={submitKey}>
+              <input
+                type="password"
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+                placeholder="Paste TMDB API key or Read Access Token..."
+                autoFocus
+              />
+              <div className="actions flex items-center gap-3">
+                <button type="submit" className="watch">
+                  Save &amp; Enable
+                </button>
+                {tmdbKey && (
+                  <button
+                    type="button"
+                    className="key-clear"
+                    onClick={() => {
+                      saveTmdbKey("");
+                      setKeyDraft("");
+                      setTmdbKey(getTmdbKey());
+                      setKeyModal(false);
+                    }}
+                  >
+                    Clear Key
+                  </button>
+                )}
+              </div>
+            </form>
           </section>
         </div>
       )}
